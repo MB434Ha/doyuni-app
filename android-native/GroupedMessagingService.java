@@ -20,6 +20,7 @@ import java.util.Map;
 /**
  * يعرض إشعارات التطبيق مجمّعة تحت اسم التطبيق (إشعار ملخّص + إشعارات فرعية).
  * يعمل مع رسائل البيانات فقط (بدون كتلة notification) عندما يكون التطبيق في الخلفية.
+ * الضغط على الإشعار يمرّر بياناته (lid, person, ...) لإضافة Capacitor فيفتح التطبيق الحركة نفسها.
  */
 public class GroupedMessagingService extends MessagingService {
 
@@ -41,7 +42,7 @@ public class GroupedMessagingService extends MessagingService {
             String body = d.get("body");
             if (body == null || body.isEmpty()) return;
             if (title == null || title.isEmpty()) title = "دفتر الديون";
-            show(title, body, d.get("tag"));
+            show(title, body, d.get("tag"), d, remoteMessage.getMessageId());
         } catch (Exception ignored) {
             // لا نكسر الخدمة بسبب خطأ في العرض
         }
@@ -60,7 +61,7 @@ public class GroupedMessagingService extends MessagingService {
         return false;
     }
 
-    private void show(String title, String body, String tag) {
+    private void show(String title, String body, String tag, Map<String, String> data, String messageId) {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
@@ -70,10 +71,25 @@ public class GroupedMessagingService extends MessagingService {
             nm.createNotificationChannel(ch);
         }
 
-        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (open != null) open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int id = (tag != null && !tag.isEmpty())
+                ? tag.hashCode()
+                : (int) (System.currentTimeMillis() & 0x7fffffff);
+        if (id == SUMMARY_ID) id = SUMMARY_ID + 2;
+
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+
+        // الإشعار الفرعي: يحمل بيانات الحركة (نفس شكل رسائل FCM الجاهزة التي تفهمها إضافة Capacitor)
+        Intent openItem = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (openItem == null) return;
+        openItem.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        for (Map.Entry<String, String> e : data.entrySet()) openItem.putExtra(e.getKey(), e.getValue());
+        openItem.putExtra("google.message_id", messageId != null ? messageId : String.valueOf(System.nanoTime()));
+        PendingIntent piItem = PendingIntent.getActivity(this, id, openItem, piFlags);
+
+        // الملخّص: يفتح التطبيق فقط
+        Intent openApp = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        openApp.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent piApp = PendingIntent.getActivity(this, SUMMARY_ID, openApp, piFlags);
 
         int icon = getResources().getIdentifier("ic_stat_debt", "drawable", getPackageName());
         if (icon == 0) icon = getApplicationInfo().icon;
@@ -84,16 +100,11 @@ public class GroupedMessagingService extends MessagingService {
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
-                .setContentIntent(pi)
+                .setContentIntent(piItem)
                 .setGroup(GROUP_KEY)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setShowWhen(true)
                 .setWhen(System.currentTimeMillis());
-
-        int id = (tag != null && !tag.isEmpty())
-                ? tag.hashCode()
-                : (int) (System.currentTimeMillis() & 0x7fffffff);
-        if (id == SUMMARY_ID) id = SUMMARY_ID + 2;
         nm.notify(id, child.build());
 
         // عدد الإشعارات الفرعية الظاهرة حالياً
@@ -110,7 +121,7 @@ public class GroupedMessagingService extends MessagingService {
                 .setContentTitle("دفتر الديون")
                 .setContentText(count == 1 ? "تحديث جديد" : count + " تحديثات جديدة")
                 .setAutoCancel(true)
-                .setContentIntent(pi)
+                .setContentIntent(piApp)
                 .setGroup(GROUP_KEY)
                 .setGroupSummary(true)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN);
