@@ -73,6 +73,7 @@ jobs:
           npm install --save-dev @capacitor/cli@6.2.1
           npm install @capacitor/app@6.0.2 @capacitor/push-notifications@6.0.3 @capacitor/filesystem@6.0.3 @capacitor/share@6.0.3
           npm install --save-dev esbuild@0.24.2
+          npm install @capacitor-firebase/authentication@6 --legacy-peer-deps
 
           # يجمع إضافات أندرويد (الإشعارات، زر الرجوع، المشاركة، الملفات) في www/native-bridge.js
           cat > native-bridge-entry.js <<'EOF'
@@ -91,7 +92,13 @@ jobs:
             "appId": "com.doyunigaza.debts",
             "appName": "دفتر الديون",
             "webDir": "www",
-            "androidScheme": "https"
+            "androidScheme": "https",
+            "plugins": {
+              "FirebaseAuthentication": {
+                "skipNativeAuth": true,
+                "providers": ["google.com"]
+              }
+            }
           }
           EOF
 
@@ -537,6 +544,13 @@ jobs:
           test -n "$KEYSTORE_BASE64"
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/debt-release.jks
           test -s android/app/debt-release.jks
+
+      - name: Print signing fingerprints (for Firebase)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          keytool -list -v -keystore android/app/debt-release.jks -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" | grep -E "SHA1|SHA256" || true
 
       - name: Configure release signing
         env:
