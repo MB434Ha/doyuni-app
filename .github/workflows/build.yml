@@ -1,3 +1,4 @@
+
 name: Build Signed Android APK
 
 on:
@@ -8,8 +9,6 @@ on:
       - "app.zip"
       - "android-res.zip"
       - "android-res/**"
-      - "android-native/**"
-      - "native-entry.js"
       - ".github/workflows/build.yml"
 
 permissions:
@@ -42,11 +41,24 @@ jobs:
           test -f www/sw.js
           test -f www/manifest.webmanifest
 
+      - name: Diagnose backup and export code
+        run: |
+          echo "========== APPLICATION FILES =========="
+          find www -maxdepth 4 -type f | sort | head -200 || true
+
+          echo "========== BACKUP AND EXPORT REFERENCES =========="
+          grep -RniE 'backup|export|restore|download|نسخ احتياطي|تصدير|استعادة|احتياطي|نسخة احتياطية' www --include='*.html' --include='*.js' --include='*.json' --include='*.css' | head -300 || true
+
+          echo "========== BACKUP BUTTONS AND HANDLERS =========="
+          grep -RniE 'backup|export|restore|download|onclick|addEventListener' www --include='*.html' --include='*.js' | head -300 || true
+
+          echo "========== JAVASCRIPT FILES =========="
+          find www -type f \( -name '*.js' -o -name '*.html' \) | sort
+
       - name: Configure Capacitor
         run: |
           npm init -y
           npm install @capacitor/core@6.2.1 @capacitor/android@6.2.1
-          npm install @capacitor/app@6 @capacitor/push-notifications@6 @capacitor/filesystem@6 @capacitor/share@6
           npm install --save-dev @capacitor/cli@6.2.1
 
           cat > capacitor.config.json <<'EOF'
@@ -58,32 +70,213 @@ jobs:
           }
           EOF
 
-      - name: Bundle native plugins
-        run: |
-          set -eu
-          test -f native-entry.js
-          npm install --save-dev esbuild@0.21.5
-          npx esbuild native-entry.js --bundle --format=iife --minify --outfile=www/native-bridge.js
-          test -s www/native-bridge.js
-
       - name: Generate Android project
         run: |
           npx cap add android
           npx cap sync android
 
-      - name: Add Firebase config
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      - name: Add native APK updater plugin
         run: |
           set -eu
-          test -n "$GOOGLE_SERVICES_JSON" || { echo "::error::Secret GOOGLE_SERVICES_JSON is missing"; exit 1; }
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          PKG_DIR="android/app/src/main/java/com/doyunigaza/debts"
+          test -d "$PKG_DIR"
+
+          cat > "$PKG_DIR/AppUpdaterPlugin.java" <<'EOF'
+          package com.doyunigaza.debts;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          @CapacitorPlugin(name = "AppUpdater")
+          public class AppUpdaterPlugin extends Plugin {
+            /* يجب أن يطابق REPO في index.html */
+            private static final String ALLOWED_PREFIX = "https://github.com/doyuni-gaza/doyuni-app/";
+
+            private boolean allowed(String url) {
+              return url != null && url.toLowerCase().startsWith(ALLOWED_PREFIX);
+            }
+
+            private long code(PackageInfo i) {
+              return Build.VERSION.SDK_INT >= 28 ? i.getLongVersionCode() : i.versionCode;
+            }
+
+            private File apkFile() {
+              return new File(getContext().getCacheDir(), "update.apk");
+            }
+
+            @PluginMethod
+            public void getVersion(PluginCall call) {
+              try {
+                Context c = getContext();
+                PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+                JSObject o = new JSObject();
+                o.put("versionCode", code(pi));
+                o.put("versionName", pi.versionName == null ? "" : pi.versionName);
+                call.resolve(o);
+              } catch (Exception e) {
+                call.reject("VERSION_ERROR");
+              }
+            }
+
+            @PluginMethod
+            public void fetchText(PluginCall call) {
+              String url = call.getString("url");
+              if (!allowed(url)) { call.reject("BAD_URL"); return; }
+              HttpURLConnection c = null;
+              try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setInstanceFollowRedirects(true);
+                int status = c.getResponseCode();
+                if (status != 200) { call.reject("HTTP_" + status); return; }
+                InputStream in = c.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                  bo.write(buf, 0, n);
+                  if (bo.size() > 65536) { call.reject("TOO_LARGE"); return; }
+                }
+                JSObject o = new JSObject();
+                o.put("text", bo.toString("UTF-8"));
+                call.resolve(o);
+              } catch (Exception e) {
+                call.reject("NETWORK");
+              } finally {
+                if (c != null) c.disconnect();
+              }
+            }
+
+            @PluginMethod
+            public void download(PluginCall call) {
+              String url = call.getString("url");
+              if (!allowed(url)) { call.reject("BAD_URL"); return; }
+              HttpURLConnection c = null;
+              File out = apkFile();
+              File tmp = new File(out.getPath() + ".part");
+              try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                int status = c.getResponseCode();
+                if (status != 200) { call.reject("HTTP_" + status); return; }
+                long total = c.getContentLengthLong();
+                InputStream in = c.getInputStream();
+                OutputStream os = new FileOutputStream(tmp);
+                byte[] buf = new byte[16384];
+                long done = 0;
+                int last = -1, n;
+                try {
+                  while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    done += n;
+                    if (total > 0) {
+                      int pct = (int) (done * 100 / total);
+                      if (pct != last) {
+                        last = pct;
+                        JSObject ev = new JSObject();
+                        ev.put("percent", pct);
+                        notifyListeners("progress", ev);
+                      }
+                    }
+                  }
+                } finally {
+                  os.close();
+                  in.close();
+                }
+                if (total > 0 && done != total) { tmp.delete(); call.reject("INCOMPLETE"); return; }
+                if (out.exists()) out.delete();
+                if (!tmp.renameTo(out)) { call.reject("IO_ERROR"); return; }
+
+                PackageManager pm = getContext().getPackageManager();
+                PackageInfo mine = pm.getPackageInfo(getContext().getPackageName(), 0);
+                PackageInfo apk = pm.getPackageArchiveInfo(out.getPath(), 0);
+                if (apk == null || !getContext().getPackageName().equals(apk.packageName) || code(apk) <= code(mine)) {
+                  out.delete();
+                  call.reject("BAD_APK");
+                  return;
+                }
+                call.resolve();
+              } catch (Exception e) {
+                tmp.delete();
+                call.reject("NETWORK");
+              } finally {
+                if (c != null) c.disconnect();
+              }
+            }
+
+            @PluginMethod
+            public void install(PluginCall call) {
+              try {
+                Context ctx = getContext();
+                File f = apkFile();
+                if (!f.exists()) { call.reject("NO_FILE"); return; }
+                if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
+                  Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
+                  s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  ctx.startActivity(s);
+                  call.reject("NEEDS_PERMISSION");
+                  return;
+                }
+                Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", f);
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+                call.resolve();
+              } catch (Exception e) {
+                call.reject("INSTALL_ERROR");
+              }
+            }
+          }
+          EOF
+
+          cat > "$PKG_DIR/MainActivity.java" <<'EOF'
+          package com.doyunigaza.debts;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(AppUpdaterPlugin.class);
+              super.onCreate(savedInstanceState);
+            }
+          }
+          EOF
+
           python3 - <<'PY'
-          import json
-          d = json.load(open("android/app/google-services.json"))
-          pk = [c["client_info"]["android_client_info"]["package_name"] for c in d["client"]]
-          assert "com.doyunigaza.debts" in pk, pk
-          print("google-services.json OK for", pk)
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          perm = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+          if "REQUEST_INSTALL_PACKAGES" not in s:
+              i = s.rindex("</manifest>")
+              s = s[:i] + "    " + perm + "\n" + s[i:]
+              p.write_text(s)
+          assert "REQUEST_INSTALL_PACKAGES" in p.read_text()
+          assert "fileprovider" in p.read_text(), "Capacitor FileProvider missing"
           PY
 
       - name: Extract Android launcher resources
@@ -202,9 +395,6 @@ jobs:
 
           echo "Android launcher icons applied: 18 files verified."
 
-      - name: Add in-app APK updater and grouped notifications
-        run: python3 android-native/apply.py android
-
       - name: Prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -224,6 +414,10 @@ jobs:
           test -n "$KEY_ALIAS"
           test -n "$KEY_PASSWORD"
 
+          VERSION_NAME=$(grep -o 'debt-v[0-9][0-9.]*' www/sw.js | head -1 | sed 's/debt-v//')
+          test -n "$VERSION_NAME"
+          export VERSION_NAME
+
           python3 - <<'PY'
           import os
           from pathlib import Path
@@ -234,13 +428,23 @@ jobs:
 
           s, count = re.subn(
               r'versionCode\s+\d+',
-              'versionCode ' + str(int(os.environ["BUILD_NUMBER"]) + 1000),
+              'versionCode ' + os.environ["BUILD_NUMBER"],
               s,
               count=1
           )
 
           if count != 1:
               raise SystemExit("Could not update versionCode")
+
+          s, count = re.subn(
+              r'versionName\s+"[^"]*"',
+              'versionName "' + os.environ["VERSION_NAME"] + '"',
+              s,
+              count=1
+          )
+
+          if count != 1:
+              raise SystemExit("Could not update versionName")
 
           s += """
 
@@ -282,25 +486,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish release for in-app updates
-        if: github.ref == 'refs/heads/main'
+      - name: Prepare release files
         env:
-          GH_TOKEN: ${{ github.token }}
           BUILD_NUMBER: ${{ github.run_number }}
-          COMMIT_MSG: ${{ github.event.head_commit.message }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          test -n "$GH_TOKEN"
-          CODE=$((BUILD_NUMBER + 1000))
-          mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk out/daftar-alduyun.apk
-          NOTE=$(printf '%s' "${COMMIT_MSG:-}" | head -n1)
-          jq -n \
-            --argjson code "$CODE" \
-            --arg apk "https://github.com/$REPO/releases/latest/download/daftar-alduyun.apk" \
-            --arg notes "$NOTE" \
-            '{versionCode:$code, apk:$apk, notes:$notes}' > out/version.json
-          cat out/version.json
-          gh release create "build-$CODE" out/daftar-alduyun.apk out/version.json \
-            --repo "$REPO" --target "$GITHUB_SHA" --title "Build $CODE" --notes "$NOTE" --latest
+          VERSION_NAME=$(grep -o 'debt-v[0-9][0-9.]*' www/sw.js | head -1 | sed 's/debt-v//')
+          TAG="v${VERSION_NAME}-b${BUILD_NUMBER}"
+          mkdir -p release
+          cp android/app/build/outputs/apk/release/app-release.apk release/daftar-alduyun.apk
+          cat > release/version.json <<EOF
+          {"versionCode": ${BUILD_NUMBER}, "versionName": "${VERSION_NAME}", "apk": "https://github.com/${REPO}/releases/download/${TAG}/daftar-alduyun.apk", "notes": ""}
+          EOF
+          cat release/version.json
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
+          make_latest: true
+          files: |
+            release/daftar-alduyun.apk
+            release/version.json
