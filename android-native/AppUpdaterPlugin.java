@@ -26,8 +26,8 @@ import java.net.URL;
 @CapacitorPlugin(name = "AppUpdater")
 public class AppUpdaterPlugin extends Plugin {
 
-    /** لا يُسمح بالتحميل إلا من مستودع الإصدارات العام الخاص بالتطبيق. */
-    private static final String ALLOWED_PREFIX = "https://github.com/doyuni-gaza/doyuni-app/";
+    /** لا يُسمح بالتحميل إلا من مستودع الإصدارات الخاص بالتطبيق (يُملأ تلقائياً وقت البناء باسم الريبو). */
+    private static final String ALLOWED_PREFIX = "https://github.com/__REPO_LC__/";
 
     private File apkFile() {
         File dir = new File(getContext().getCacheDir(), "updates");
