@@ -441,7 +441,7 @@ jobs:
           test -n "$KEY_ALIAS"
           test -n "$KEY_PASSWORD"
 
-          VERSION_NAME=$(grep -o 'debt-v[0-9][0-9.]*' www/sw.js | head -1 | sed 's/debt-v//')
+          VERSION_NAME=$(sed -n 's/^const V="debt-v\([0-9][0-9.]*\)".*/\1/p' www/sw.js | head -1)
           test -n "$VERSION_NAME"
           export VERSION_NAME
 
@@ -519,7 +519,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          VERSION_NAME=$(grep -o 'debt-v[0-9][0-9.]*' www/sw.js | head -1 | sed 's/debt-v//')
+          VERSION_NAME=$(sed -n 's/^const V="debt-v\([0-9][0-9.]*\)".*/\1/p' www/sw.js | head -1)
           TAG="v${VERSION_NAME}-b${BUILD_NUMBER}"
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk release/daftar-alduyun.apk
