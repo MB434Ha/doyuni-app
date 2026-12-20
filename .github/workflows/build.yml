@@ -60,6 +60,20 @@ jobs:
           npm init -y
           npm install @capacitor/core@6.2.1 @capacitor/android@6.2.1
           npm install --save-dev @capacitor/cli@6.2.1
+          npm install @capacitor/app@6.0.2 @capacitor/push-notifications@6.0.3 @capacitor/filesystem@6.0.3 @capacitor/share@6.0.3
+          npm install --save-dev esbuild@0.24.2
+
+          # يجمع إضافات أندرويد (الإشعارات، زر الرجوع، المشاركة، الملفات) في www/native-bridge.js
+          cat > native-bridge-entry.js <<'EOF'
+          import { App } from "@capacitor/app";
+          import { PushNotifications } from "@capacitor/push-notifications";
+          import { Filesystem, Directory } from "@capacitor/filesystem";
+          import { Share } from "@capacitor/share";
+          window.NativeBridge = { App, PushNotifications, Filesystem, Directory, Share };
+          EOF
+          npx esbuild native-bridge-entry.js --bundle --minify --format=iife --outfile=www/native-bridge.js
+          test -s www/native-bridge.js
+          grep -q "NativeBridge" www/native-bridge.js
 
           cat > capacitor.config.json <<'EOF'
           {
@@ -74,6 +88,19 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
+
+      - name: Add Firebase config for push notifications
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -eu
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            python3 -c "import json;json.load(open('android/app/google-services.json'))"
+            echo "google-services.json written"
+          else
+            echo "::warning::Secret GOOGLE_SERVICES_JSON is not set: push notifications will not register in the APK"
+          fi
 
       - name: Add native APK updater plugin
         run: |
