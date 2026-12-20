@@ -1,4 +1,3 @@
-
 name: Build Signed Android APK
 
 on:
@@ -9,6 +8,7 @@ on:
       - "app.zip"
       - "android-res.zip"
       - "android-res/**"
+      - "android-native/**"
       - ".github/workflows/build.yml"
 
 permissions:
@@ -46,6 +46,11 @@ jobs:
           test -n "$BASE"
           sed -i "s/^const V=\"debt-v[^\"]*\"/const V=\"debt-v${BASE}-b${GITHUB_RUN_NUMBER}\"/" www/sw.js
           grep '^const V=' www/sw.js
+
+          # اسم الريبو يُحقن تلقائياً في الواجهة (للتحقق من التحديث) فلا يتعطل إذا تغيّر المالك أو الاسم
+          REPO_LC=$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')
+          sed -i "s#var REPO=\"[^\"]*\"#var REPO=\"${REPO_LC}\"#" www/index.html
+          grep -c "var REPO=\"${REPO_LC}\"" www/index.html | grep -qx 1
 
       - name: Diagnose backup and export code
         run: |
@@ -142,8 +147,8 @@ jobs:
 
           @CapacitorPlugin(name = "AppUpdater")
           public class AppUpdaterPlugin extends Plugin {
-            /* يجب أن يطابق REPO في index.html */
-            private static final String ALLOWED_PREFIX = "https://github.com/doyuni-gaza/doyuni-app/";
+            /* يُملأ تلقائياً باسم الريبو وقت البناء */
+            private static final String ALLOWED_PREFIX = "https://github.com/__REPO_LC__/";
 
             private boolean allowed(String url) {
               return url != null && url.toLowerCase().startsWith(ALLOWED_PREFIX);
@@ -367,6 +372,11 @@ jobs:
           }
           EOF
 
+          REPO_LC=$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')
+          sed -i "s#__REPO_LC__#${REPO_LC}#" "$PKG_DIR/AppUpdaterPlugin.java"
+          grep "ALLOWED_PREFIX =" "$PKG_DIR/AppUpdaterPlugin.java"
+          ! grep -q "__REPO_LC__" "$PKG_DIR/AppUpdaterPlugin.java"
+
           cat > "$PKG_DIR/MainActivity.java" <<'EOF'
           package com.doyunigaza.debts;
 
@@ -394,6 +404,15 @@ jobs:
           assert "REQUEST_INSTALL_PACKAGES" in p.read_text()
           assert "fileprovider" in p.read_text(), "Capacitor FileProvider missing"
           PY
+
+      - name: Apply grouped notifications
+        run: |
+          set -eu
+          python3 android-native/apply.py android
+          PKG_DIR="android/app/src/main/java/com/doyunigaza/debts"
+          REPO_LC=$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')
+          sed -i "s#__REPO_LC__#${REPO_LC}#" "$PKG_DIR/AppUpdaterPlugin.java"
+          test -f "$PKG_DIR/GroupedMessagingService.java"
 
       - name: Extract Android launcher resources
         run: |
