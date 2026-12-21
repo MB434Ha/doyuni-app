@@ -27,7 +27,7 @@ if not (root.resolve().parent / "node_modules/@capacitor/push-notifications").ex
 
 # 1) ملفات Java
 for name in ("AppUpdaterPlugin.java", "UpdateFileProvider.java",
-             "GroupedMessagingService.java", "MainActivity.java"):
+             "GroupedMessagingService.java", "NativeBiometricPlugin.java", "MainActivity.java"):
     shutil.copy(here / name, java_dir / name)
 
 # 2) موارد: مسارات مزوّد التحديث + أيقونة الإشعار الصغيرة
@@ -61,6 +61,7 @@ if "xmlns:tools" not in m:
 perms = {
     "REQUEST_INSTALL_PACKAGES": '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     "POST_NOTIFICATIONS": '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    "USE_BIOMETRIC": '<uses-permission android:name="android.permission.USE_BIOMETRIC" />',
 }
 for key, line in perms.items():
     if key not in m:
@@ -109,14 +110,28 @@ if "firebase-messaging" not in g:
     )
     app_gradle.write_text(g)
 
+# 4b) مكتبة البصمة الأصلية
+g = app_gradle.read_text()
+if "androidx.biometric" not in g:
+    g += (
+        "\n\ndependencies {\n"
+        "    implementation 'androidx.biometric:biometric:1.1.0'\n"
+        "}\n"
+    )
+    app_gradle.write_text(g)
+
 # 5) تحقق نهائي
 m = manifest.read_text()
 for needle in ("REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "updateprovider",
-               "UpdateFileProvider", "update_paths", "GroupedMessagingService", 'tools:node="remove"'):
+               "UpdateFileProvider", "update_paths", "GroupedMessagingService", "USE_BIOMETRIC", 'tools:node="remove"'):
     if needle not in m:
         fail("manifest check failed: " + needle)
 if "registerPlugin(AppUpdaterPlugin.class)" not in (java_dir / "MainActivity.java").read_text():
     fail("MainActivity does not register AppUpdaterPlugin")
 if "firebase-messaging" not in app_gradle.read_text():
     fail("firebase-messaging dependency missing")
+if "registerPlugin(NativeBiometricPlugin.class)" not in (java_dir / "MainActivity.java").read_text():
+    fail("MainActivity does not register NativeBiometricPlugin")
+if "androidx.biometric" not in app_gradle.read_text():
+    fail("androidx.biometric dependency missing")
 print("In-app updater and grouped notifications added to the Android project.")
